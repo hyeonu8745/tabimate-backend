@@ -1,0 +1,43 @@
+digraph ERD {
+  graph [rankdir=LR, fontname="Noto Sans CJK KR", fontsize=20, nodesep=0.35, ranksep=0.9, bgcolor="white", pad=0.3, label="TabiMate 데이터베이스 (PostgreSQL 16 + PostGIS, Flyway V1–V20)", labelloc=t];
+  node [shape=plain, fontname="Noto Sans CJK KR", fontsize=11];
+  edge [fontname="Noto Sans CJK KR", fontsize=9, color="#7a869a", arrowhead=crow, arrowtail=none, dir=both, arrowsize=0.8];
+
+  subgraph cluster_user { label="회원"; style="rounded,filled"; fillcolor="#f4f6fb"; color="#c9d2e3"; fontsize=13;
+    users [label=<<table border="0" cellborder="1" cellspacing="0" cellpadding="4" bgcolor="white"><tr><td bgcolor="#3b5b92"><font color="white"><b>users</b></font></td></tr><tr><td align="left">id PK</td></tr><tr><td align="left">email, nickname, password(해시)</td></tr><tr><td align="left">role</td></tr></table>>];
+    refresh_tokens [label=<<table border="0" cellborder="1" cellspacing="0" cellpadding="4" bgcolor="white"><tr><td bgcolor="#3b5b92"><font color="white"><b>refresh_tokens</b></font></td></tr><tr><td align="left">user_id FK</td></tr><tr><td align="left">token_hash, family_id</td></tr><tr><td align="left">expires_at, revoked_at</td></tr></table>>];
+  }
+
+  subgraph cluster_trip { label="여행 조건·대화"; style="rounded,filled"; fillcolor="#f2f8f4"; color="#c4dccb"; fontsize=13;
+    trips [label=<<table border="0" cellborder="1" cellspacing="0" cellpadding="4" bgcolor="white"><tr><td bgcolor="#2f7a4b"><font color="white"><b>trips</b></font></td></tr><tr><td align="left">id PK, user_id FK</td></tr><tr><td align="left">start_date, end_date, budget</td></tr><tr><td align="left">accommodation_location (geometry)</td></tr><tr><td align="left">travel_pace, region, base_city, taste_*</td></tr></table>>];
+    trip_stays [label=<<table border="0" cellborder="1" cellspacing="0" cellpadding="4" bgcolor="white"><tr><td bgcolor="#2f7a4b"><font color="white"><b>trip_stays</b></font></td></tr><tr><td align="left">trip_id FK, stay_order</td></tr><tr><td align="left">city, check_in, check_out</td></tr></table>>];
+    trip_preferences [label=<<table border="0" cellborder="1" cellspacing="0" cellpadding="4" bgcolor="white"><tr><td bgcolor="#2f7a4b"><font color="white"><b>trip_preferences</b></font></td></tr><tr><td align="left">trip_id FK, summary</td></tr><tr><td align="left">+ trip_preference_constraints</td></tr></table>>];
+    chat_messages [label=<<table border="0" cellborder="1" cellspacing="0" cellpadding="4" bgcolor="white"><tr><td bgcolor="#2f7a4b"><font color="white"><b>chat_messages</b></font></td></tr><tr><td align="left">trip_id FK, role, content</td></tr><tr><td align="left">pending_edit</td></tr></table>>];
+    trip_etc [label=<<table border="0" cellborder="1" cellspacing="0" cellpadding="4" bgcolor="white"><tr><td bgcolor="#2f7a4b"><font color="white"><b>trip_interests</b></font></td></tr><tr><td bgcolor="#2f7a4b"><font color="white"><b>trip_excluded_restaurants</b></font></td></tr><tr><td bgcolor="#2f7a4b"><font color="white"><b>trip_posters · trip_poster_pages</b></font></td></tr></table>>];
+  }
+
+  subgraph cluster_itin { label="일정 (수정할 때마다 새 버전)"; style="rounded,filled"; fillcolor="#fbf6ee"; color="#e6d3b3"; fontsize=13;
+    itineraries [label=<<table border="0" cellborder="1" cellspacing="0" cellpadding="4" bgcolor="white"><tr><td bgcolor="#a8641e"><font color="white"><b>itineraries</b></font></td></tr><tr><td align="left">id PK, trip_id FK</td></tr><tr><td align="left">version_no, source, change_note</td></tr><tr><td align="left">krw_per_yen (환율)</td></tr></table>>];
+    itinerary_days [label=<<table border="0" cellborder="1" cellspacing="0" cellpadding="4" bgcolor="white"><tr><td bgcolor="#a8641e"><font color="white"><b>itinerary_days</b></font></td></tr><tr><td align="left">itinerary_id FK, day_number</td></tr><tr><td align="left">zone, window_start/end, title</td></tr><tr><td align="left">+ day_warnings, day_dropped</td></tr></table>>];
+    itinerary_stops [label=<<table border="0" cellborder="1" cellspacing="0" cellpadding="4" bgcolor="white"><tr><td bgcolor="#a8641e"><font color="white"><b>itinerary_stops</b></font></td></tr><tr><td align="left">day_id FK, stop_order, stop_type</td></tr><tr><td align="left">attraction_id FK / restaurant_id FK</td></tr><tr><td align="left">arrival, departure, travel_minutes</td></tr><tr><td align="left">place_id (Google 장소 ID만)</td></tr></table>>];
+    alts [label=<<table border="0" cellborder="1" cellspacing="0" cellpadding="4" bgcolor="white"><tr><td bgcolor="#a8641e"><font color="white"><b>itinerary_stop_alternatives</b></font></td></tr><tr><td align="left">stop_id FK, restaurant_id FK</td></tr></table>>];
+  }
+
+  subgraph cluster_place { label="장소·교통 데이터 (19개 도시)"; style="rounded,filled"; fillcolor="#f6f2fa"; color="#d6c8e6"; fontsize=13;
+    attractions [label=<<table border="0" cellborder="1" cellspacing="0" cellpadding="4" bgcolor="white"><tr><td bgcolor="#6a4c93"><font color="white"><b>attractions</b></font></td></tr><tr><td align="left">name, name_ko, city, kind</td></tr><tr><td align="left">location (geometry)</td></tr><tr><td align="left">popularity, must_see, photo</td></tr></table>>];
+    restaurants [label=<<table border="0" cellborder="1" cellspacing="0" cellpadding="4" bgcolor="white"><tr><td bgcolor="#6a4c93"><font color="white"><b>restaurants</b></font></td></tr><tr><td align="left">name, genre, rating, city</td></tr><tr><td align="left">budget_lunch/dinner, holiday</td></tr><tr><td align="left">location (geometry), brand_id FK</td></tr></table>>];
+    chain_brands [label=<<table border="0" cellborder="1" cellspacing="0" cellpadding="4" bgcolor="white"><tr><td bgcolor="#6a4c93"><font color="white"><b>chain_brands</b></font></td></tr><tr><td align="left">name_ko, category, budget</td></tr></table>>];
+    ref [label=<<table border="0" cellborder="1" cellspacing="0" cellpadding="4" bgcolor="white"><tr><td bgcolor="#6a4c93"><font color="white"><b>facilities</b> (편의 시설)</font></td></tr><tr><td bgcolor="#6a4c93"><font color="white"><b>transit_stops · transit_routes</b></font></td></tr><tr><td bgcolor="#6a4c93"><font color="white"><b>exchange_rates</b></font></td></tr></table>>];
+  }
+
+  subgraph cluster_ops { label="운영"; style="rounded,filled"; fillcolor="#f5f5f5"; color="#d0d0d0"; fontsize=13;
+    ops [label=<<table border="0" cellborder="1" cellspacing="0" cellpadding="4" bgcolor="white"><tr><td bgcolor="#555555"><font color="white"><b>usage_events</b> (AI·API 사용량)</font></td></tr><tr><td bgcolor="#555555"><font color="white"><b>admin_settings · admin_audit</b></font></td></tr><tr><td bgcolor="#555555"><font color="white"><b>route_overrides</b> (운임·시간 보정)</font></td></tr></table>>];
+  }
+
+  users -> refresh_tokens; users -> trips;
+  trips -> trip_stays; trips -> trip_preferences; trips -> chat_messages; trips -> trip_etc; trips -> itineraries;
+  itineraries -> itinerary_days; itinerary_days -> itinerary_stops; itinerary_stops -> alts;
+  attractions -> itinerary_stops [style=dashed]; restaurants -> itinerary_stops [style=dashed]; restaurants -> alts [style=dashed];
+  chain_brands -> restaurants;
+  users -> ops [style=invis];
+}

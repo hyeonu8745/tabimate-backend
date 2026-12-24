@@ -1,0 +1,24 @@
+# 꼭 가는 관광지 중 Overpass 이름 검색이 끝내 안 된 곳을 직접 넣는 목록 (10-28).
+# 좌표는 우리 OSM 데이터(osm_popular sweep·편의시설·철도)에 있는 점을 먼저 쓰고, 없으면 지도에서 확인한 대표 지점.
+# city	must_see.tsv의 찾을 이름(그대로)	한국어	이름	lat	lng	osmId	wikidata	kind
+yufuin	湯の坪街道	유노쓰보 거리	湯の坪街道	33.2655	131.3615	manual/yunotsubo-kaido		ATTRACTION
+beppu	海地獄	우미지고쿠	海地獄	33.3168291	131.4687339	way/418202285	Q135237471	ATTRACTION
+beppu	血の池地獄	지노이케지고쿠	血の池地獄	33.3271796	131.4781175	way/244615363	Q124459383	ATTRACTION
+beppu	竹瓦温泉	다케가와라 온천	竹瓦温泉	33.2774716	131.5059789	way/338231731		ATTRACTION
+beppu	鉄輪	간나와 온천	鉄輪温泉 (鉄輪むし湯)	33.316377	131.4780655	way/427361851		ATTRACTION
+beppu	別府ロープウェイ|鶴見岳	쓰루미다케 로프웨이	別府ロープウェイ	33.2860	131.4316	manual/beppu-ropeway		VIEW
+beppu	明礬	묘반 온천	明礬温泉	33.3268	131.4560	manual/myoban-onsen		ATTRACTION
+kawaguchiko	忍野八海	오시노 핫카이	忍野八海	35.4602407	138.8327032	node/4717364293	Q11072216	ATTRACTION
+kawaguchiko	西湖いやしの里根場|根場	이야시노사토	西湖いやしの里根場	35.4997	138.6795	manual/iyashinosato-nenba		MUSEUM
+kawaguchiko	天上山|カチカチ山|ロープウェイ	가치카치야마 로프웨이	~河口湖~ 富士山パノラマロープウェイ	35.5034	138.7713	way/22735769		VIEW
+nara	東大寺	도다이지	東大寺	34.6890	135.8398	manual/todaiji	Q460367	TEMPLE
+nara	元興寺	간고지	元興寺	34.6779	135.8306	manual/gangoji	Q1203099	TEMPLE
+# 12-04 테마 시설 보충 (OSM 관광지 데이터에 없던 입장권 시설). 좌표는 지도에서 확인한 입구 근처
+nagoya	ジブリパーク	지브리 파크	ジブリパーク	35.1728	137.0895	manual/ghibli-park		THEME
+kyoto	京都水族館	교토 수족관	京都水族館	34.9877	135.7460	manual/kyoto-aquarium		AQUARIUM
+kyoto	東映太秦映画村	도에이 우즈마사 영화마을	東映太秦映画村	35.0166	135.7085	manual/toei-uzumasa		THEME
+tokyo	スタジオツアー東京	해리포터 스튜디오 투어 도쿄	ワーナー ブラザース スタジオツアー東京 - メイキング・オブ・ハリー・ポッター	35.7420	139.6440	manual/wb-studio-tour-tokyo		THEME
+tokyo	サンリオピューロランド	산리오 퓨로랜드	サンリオピューロランド	35.6245	139.4296	manual/sanrio-puroland		THEME
+osaka	ニフレル	니프렐	ニフレル	34.8066	135.5337	manual/nifrel		AQUARIUM
+sapporo	円山動物園	마루야마 동물원	札幌市円山動物園	43.0513	141.3076	manual/maruyama-zoo		ZOO
+kobe	神戸アンパンマンこどもミュージアム	고베 호빵맨 어린이 뮤지엄	神戸アンパンマンこどもミュージアム＆モール	34.6795	135.1833	manual/kobe-anpanman		THEME

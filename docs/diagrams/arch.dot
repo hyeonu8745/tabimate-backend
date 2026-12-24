@@ -1,0 +1,25 @@
+digraph A {
+  graph [rankdir=LR, fontname="Noto Sans CJK KR", fontsize=20, nodesep=0.45, ranksep=0.8, pad=0.3, label="TabiMate 시스템 구성", labelloc=t, bgcolor=white];
+  node [fontname="Noto Sans CJK KR", fontsize=12, shape=box, style="rounded,filled", color="#9aa6b8", fillcolor=white, margin="0.18,0.1"];
+  edge [fontname="Noto Sans CJK KR", fontsize=10, color="#7a869a"];
+  user [label="사용자\n(웹 브라우저)", shape=box, fillcolor="#eef2f8"];
+  cf [label="Cloudflare\nTunnel + Access", fillcolor="#fff4e5", color="#e0a74f"];
+  subgraph cluster_srv { label="서버 PC"; style="rounded,filled"; fillcolor="#f7f9fc"; color="#c9d2e3"; fontsize=14;
+    subgraph cluster_jar { label="Spring Boot 4 · Java 21 (JAR 하나)"; style="rounded,filled"; fillcolor="#e8f1ea"; color="#9cc5a8"; fontsize=13;
+      fe [label="React 19 · Vite\n빌드 결과 (정적 파일)"];
+      api [label="REST API 74개\nJWT 인증 · 갱신 토큰 쿠키"];
+      core [label="일정 계산 엔진\n지역 배정 · 후보 점수 · 순서 · 식사 · 시각"];
+      api -> core;
+    }
+    db [label="PostgreSQL 16 + PostGIS\n(Docker, 127.0.0.1 만)\nFlyway V1–V20", shape=cylinder, fillcolor="#eef0fb", color="#8d96c9"];
+  }
+  subgraph cluster_ext { label="외부 API"; style="rounded,filled"; fillcolor="#fafafa"; color="#d0d0d0"; fontsize=14;
+    openai [label="OpenAI\n취향 대화 · 채팅 수정 해석\n하루 설명 · 리뷰 분석 · 포스터"];
+    google [label="Google Maps Platform\n지도 · 장소 상세 · Geocoding"];
+    meteo [label="Open-Meteo\n날씨"];
+    exim [label="한국수출입은행\n환율 (Frankfurter 예비)"];
+  }
+  user -> cf [label="HTTPS"]; cf -> fe; cf -> api;
+  core -> db [label="반경 검색\n(PostGIS)"];
+  api -> openai; api -> google; api -> meteo; api -> exim;
+}

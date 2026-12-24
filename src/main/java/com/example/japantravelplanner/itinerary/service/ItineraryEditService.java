@@ -1,0 +1,712 @@
+package com.example.japantravelplanner.itinerary.service;
+
+import com.example.japantravelplanner.itinerary.planner.DayTrips;
+import com.example.japantravelplanner.attraction.policy.SensitivePlaces;
+import com.example.japantravelplanner.global.exception.BadRequestException;
+import com.example.japantravelplanner.global.exception.ConflictException;
+import com.example.japantravelplanner.global.exception.NotFoundException;
+import com.example.japantravelplanner.global.util.GeoUtils;
+import com.example.japantravelplanner.itinerary.dictionary.PlaceTypeLabels;
+import com.example.japantravelplanner.itinerary.dto.ItineraryResponseDto;
+import com.example.japantravelplanner.itinerary.dto.ItineraryVersionDto;
+import com.example.japantravelplanner.itinerary.dto.StopCandidatesResponseDto;
+import com.example.japantravelplanner.itinerary.dto.StopCandidatesResponseDto.CandidateDto;
+import com.example.japantravelplanner.itinerary.entity.Itinerary;
+import com.example.japantravelplanner.itinerary.entity.ItineraryDay;
+import com.example.japantravelplanner.itinerary.entity.ItinerarySource;
+import com.example.japantravelplanner.itinerary.entity.ItineraryStop;
+import com.example.japantravelplanner.itinerary.meal.FoodFilter;
+import com.example.japantravelplanner.itinerary.meal.FoodFilterResolver;
+import com.example.japantravelplanner.itinerary.meal.Meal;
+import com.example.japantravelplanner.itinerary.meal.MealBudget;
+import com.example.japantravelplanner.itinerary.meal.MealBudgetCalculator;
+import com.example.japantravelplanner.itinerary.meal.RegularHoliday;
+import com.example.japantravelplanner.itinerary.meal.RestaurantCandidate;
+import com.example.japantravelplanner.itinerary.meal.RestaurantFinder;
+import com.example.japantravelplanner.itinerary.naming.GenreLabels;
+import com.example.japantravelplanner.itinerary.planner.DayScheduler;
+import com.example.japantravelplanner.itinerary.planner.DayScheduler.RetimeItem;
+import com.example.japantravelplanner.itinerary.planner.DayScheduler.Retimed;
+import com.example.japantravelplanner.itinerary.planner.StopType;
+import com.example.japantravelplanner.itinerary.planner.TravelOptions;
+import com.example.japantravelplanner.itinerary.reason.ReasonContextLoader;
+import com.example.japantravelplanner.itinerary.repository.ItineraryRepository;
+import com.example.japantravelplanner.itinerary.repository.ItineraryStopRepository;
+import com.example.japantravelplanner.itinerary.travel.TravelLeg;
+import com.example.japantravelplanner.itinerary.travel.TravelMatrix;
+import com.example.japantravelplanner.itinerary.travel.TravelPoint;
+import com.example.japantravelplanner.itinerary.travel.TravelProperties;
+import com.example.japantravelplanner.itinerary.travel.TravelTimeService;
+import com.example.japantravelplanner.restaurant.entity.Restaurant;
+import com.example.japantravelplanner.restaurant.match.RestaurantMatchService;
+import com.example.japantravelplanner.restaurant.repository.RestaurantRepository;
+import com.example.japantravelplanner.trip.entity.Trip;
+import com.example.japantravelplanner.trip.entity.TripPreference;
+import com.example.japantravelplanner.trip.entity.TripStatus;
+import com.example.japantravelplanner.trip.repository.TripPreferenceRepository;
+import com.example.japantravelplanner.trip.repository.TripRepository;
+import com.example.japantravelplanner.trip.service.TripAccess;
+import lombok.extern.slf4j.Slf4j;
+import org.locationtech.jts.geom.Point;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
+
+/**
+ * 만들어진 일정의 식당(점심·저녁)을 다른 식당으로 바꾼다.
+ *
+ * 바꾸면 일정 전체를 복사해서 **새 버전(EDITED)**으로 저장하고 이전 버전은 그대로 둔다 (변경 이력·되돌리기의 바탕).
+ * AI를 부르지 않으므로 하루 생성 횟수 제한(GENERATED만 센다)에 들어가지 않는다.
+ *
+ * 바뀐 날은 순서는 그대로 두고 시각만 다시 계산한다 (사용자가 고른 일정을 서버가 마음대로 줄이지 않는다).
+ * 시간이 안 맞게 되면 안내 문장으로만 알린다. 바뀐 날의 AI 설명은 식당 이름이 달라져서 비워둔다.
+ */
+@Slf4j
+@Service
+public class ItineraryEditService {
+
+    /** 후보로 보여주는 식당 수 */
+    static final int CANDIDATE_LIMIT = 10;
+    /** 고른 식당이 후보에 있는지 확인할 때 넓게 찾는 수 */
+    static final int VERIFY_LIMIT = 50;
+    /** 한 항목에 남겨두는 대안 수 */
+    static final int MAX_ALTERNATIVES = 5;
+
+    private static final double DEFAULT_FOOD_RATIO = 0.4;
+
+    static final String CLOSED_RESTAURANT_MESSAGE = "이 식당은 폐업했을 수 있어요. 다른 후보를 골라주세요.";
+
+    /** Itinerary의 (여행, 버전 번호) 유일 제약 이름 */
+    private static final String VERSION_UNIQUE_CONSTRAINT = "uk_itineraries_trip_version";
+
+    private final TripRepository tripRepository;
+    private final TripPreferenceRepository preferenceRepository;
+    private final ItineraryRepository itineraryRepository;
+    private final ItineraryStopRepository stopRepository;
+    private final RestaurantRepository restaurantRepository;
+    private final AccommodationLocator accommodationLocator;
+    private final RestaurantFinder restaurantFinder;
+    private final MealBudgetCalculator mealBudgetCalculator;
+    private final FoodFilterResolver foodFilterResolver;
+    private final TravelTimeService travelTimeService;
+    private final TravelProperties travelProperties;
+    private final DayScheduler dayScheduler;
+    private final PlaceTypeLabels typeLabels;
+    private final RestaurantMatchService restaurantMatchService;
+    private final ItineraryVersions versions;
+    /** 쉬는 시간 카페 바꾸기 후보 (일정을 만들 때와 같은 반경·예산·점수, 11-29) */
+    private com.example.japantravelplanner.itinerary.planner.CafeProperties cafeProperties =
+            new com.example.japantravelplanner.itinerary.planner.CafeProperties();
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setCafeProperties(com.example.japantravelplanner.itinerary.planner.CafeProperties cafeProperties) {
+        this.cafeProperties = cafeProperties;
+    }
+
+    /** 버전 저장 공통 흐름(ItineraryVersions)을 자기 의존성으로 만들어 쓴다 */
+    public ItineraryEditService(TripRepository tripRepository,
+                                TripPreferenceRepository preferenceRepository,
+                                ItineraryRepository itineraryRepository,
+                                ItineraryStopRepository stopRepository,
+                                RestaurantRepository restaurantRepository,
+                                AccommodationLocator accommodationLocator,
+                                RestaurantFinder restaurantFinder,
+                                MealBudgetCalculator mealBudgetCalculator,
+                                FoodFilterResolver foodFilterResolver,
+                                TravelTimeService travelTimeService,
+                                TravelProperties travelProperties,
+                                DayScheduler dayScheduler,
+                                PlaceTypeLabels typeLabels,
+                                GenerationLock lock,
+                                RestaurantMatchService restaurantMatchService,
+                                ReasonContextLoader reasonContextLoader,
+                                PlatformTransactionManager transactionManager) {
+        this.tripRepository = tripRepository;
+        this.preferenceRepository = preferenceRepository;
+        this.itineraryRepository = itineraryRepository;
+        this.stopRepository = stopRepository;
+        this.restaurantRepository = restaurantRepository;
+        this.accommodationLocator = accommodationLocator;
+        this.restaurantFinder = restaurantFinder;
+        this.mealBudgetCalculator = mealBudgetCalculator;
+        this.foodFilterResolver = foodFilterResolver;
+        this.travelTimeService = travelTimeService;
+        this.travelProperties = travelProperties;
+        this.dayScheduler = dayScheduler;
+        this.typeLabels = typeLabels;
+        this.restaurantMatchService = restaurantMatchService;
+        this.versions = new ItineraryVersions(itineraryRepository, stopRepository, restaurantRepository, typeLabels,
+                reasonContextLoader, lock, transactionManager);
+    }
+
+    /** 대중교통 구간의 대강의 경로를 응답에 붙인다 (11-22, 생성자를 늘리지 않으려고 따로 넣는다) */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setTransitGuide(com.example.japantravelplanner.itinerary.transit.TransitGuide transitGuide) {
+        versions.useTransit(transitGuide.lookup());
+    }
+
+    // ===================== 변경 이력 =====================
+
+    /** 이 여행의 모든 버전 (최신이 먼저). 일정을 아직 안 만들었으면 빈 목록 */
+    public List<ItineraryVersionDto> versions(Long userId, Long tripId) {
+        return versions.read(() -> {
+            TripAccess.owned(tripRepository, userId, tripId);
+            List<Itinerary> all = itineraryRepository.findByTripIdOrderByVersionNoDesc(tripId);
+            int latestNo = all.isEmpty() ? 0 : all.get(0).getVersionNo();
+            return all.stream()
+                    .map(i -> new ItineraryVersionDto(i.getVersionNo(), i.getSource(), i.getCreatedAt(),
+                            i.getChangeNote(), i.getVersionNo() == latestNo))
+                    .toList();
+        });
+    }
+
+    /** 특정 버전의 일정 (보기만 가능. 옛 버전의 항목은 고칠 수 없다) */
+    public ItineraryResponseDto version(Long userId, Long tripId, int versionNo) {
+        return versions.read(() -> {
+            TripAccess.owned(tripRepository, userId, tripId);
+            Itinerary itinerary = itineraryRepository.findByTripIdAndVersionNo(tripId, versionNo)
+                    .orElseThrow(() -> new NotFoundException("해당 버전의 일정을 찾을 수 없습니다."));
+            return versions.toResponse(itinerary);
+        });
+    }
+
+    /**
+     * 옛 버전을 그대로 복사해서 새 버전(RESTORED)으로 만든다. 옛 버전과 중간 버전은 그대로 남는다.
+     * 옛 버전에 저장된 AI 설명이 그 버전의 식당과 맞으므로 설명도 그대로 돌아온다.
+     */
+    public ItineraryResponseDto restore(Long userId, Long tripId, int versionNo) {
+        return versions.locked(tripId, () -> doRestore(userId, tripId, versionNo));
+    }
+
+    /** 야스쿠니 등 민감 장소(SensitivePlaces)가 들어 있는 버전인지 */
+    static boolean hasSensitivePlace(Itinerary itinerary) {
+        return itinerary.getDays().stream().flatMap(d -> d.getStops().stream())
+                .anyMatch(s -> s.getAttraction() != null && SensitivePlaces.isExcluded(s.getAttraction().getName()));
+    }
+
+    /** 되돌리기: 옛 버전 내용을 복사해 새 버전(RESTORED)으로 저장한다 (지금 버전이면 400) */
+    private ItineraryResponseDto doRestore(Long userId, Long tripId, int versionNo) {
+        Trip trip = TripAccess.owned(tripRepository, userId, tripId);
+        Itinerary latest = versions.latest(tripId);
+        Itinerary old = itineraryRepository.findByTripIdAndVersionNo(tripId, versionNo)
+                .orElseThrow(() -> new NotFoundException("해당 버전의 일정을 찾을 수 없습니다."));
+        if (old.getVersionNo() == latest.getVersionNo()) {
+            throw new BadRequestException("이미 현재 버전이에요.");
+        }
+        if (hasSensitivePlace(old)) {   // 민감 장소 필터 전에 만든 버전이면 되돌리지 않는다
+            throw new ConflictException("이 버전에는 지금은 추천하지 않는 장소가 있어 되돌릴 수 없어요. 일정을 다시 만들어 주세요.");
+        }
+
+        // 환율도 그 버전의 것으로 (그 버전의 예산 표시와 맞게)
+        Itinerary next = Itinerary.create(trip, latest.getVersionNo() + 1, old.getKrwPerYen(),
+                ItinerarySource.RESTORED, "버전 " + old.getVersionNo() + "(으)로 되돌렸어요").copyExchangeRateFrom(old);
+        for (ItineraryDay day : old.getDays()) {
+            next.addDay(DayCopies.copyDay(day, Map.of()));   // 같은 음식 표시도 그 버전의 값 그대로
+        }
+
+        versions.save(next);
+        trip.markEdited();   // 확인 대기(완성 전)면 그대로
+
+        log.info("[Itinerary] 버전 복원 tripId={} 버전 {} → 새 버전 {}", tripId, old.getVersionNo(), next.getVersionNo());
+        return versions.toResponse(next);
+    }
+
+    // ===================== 후보 조회 =====================
+
+    /** 식당 항목 하나를 바꿀 때의 후보 (보통 후보) */
+    public StopCandidatesResponseDto candidates(Long userId, Long tripId, Long stopId) {
+        return candidates(userId, tripId, stopId, Set.of());
+    }
+
+    /**
+     * @param wantedGenres 원하는 장르 (채팅 수정 "스시로 바꿔줘"). 있으면 그 장르만 더 넓게·예산을 올려서 찾는다
+     *                     (RestaurantFinder.findWanted). 비어 있으면 보통 후보
+     */
+    public StopCandidatesResponseDto candidates(Long userId, Long tripId, Long stopId, Set<String> wantedGenres) {
+        return versions.read(() -> {
+            Target target = load(userId, tripId, stopId);
+            Search search = search(target, CANDIDATE_LIMIT, wantedGenres);
+            return toCandidatesResponse(target, search);
+        });
+    }
+
+    /**
+     * 직접 짜기 (11-29): 그날 position 자리(0 = 맨 앞)에 넣을 식당·카페 추천. 앞뒤 장소 중간 근처에서
+     * 일정 만들 때와 같은 규칙(예산·취향·알레르기)으로. 고른 곳은 POST /days/{n}/places (source OUR_DATA) 로 넣는다
+     */
+    public StopCandidatesResponseDto suggestions(Long userId, Long tripId, int dayNumber, StopType type, int position) {
+        Meal meal = switch (type) {
+            case LUNCH -> Meal.LUNCH;
+            case DINNER -> Meal.DINNER;
+            case CAFE -> Meal.CAFE;
+            default -> throw new BadRequestException("점심·저녁·카페 중에서 골라 주세요.");
+        };
+        return versions.read(() -> {
+            Trip trip = TripAccess.owned(tripRepository, userId, tripId);
+            Itinerary latest = versions.latest(tripId);
+            ItineraryDay day = ItineraryVersions.dayOf(latest, dayNumber);
+            List<ItineraryStop> stops = day.getStops();
+            if (position < 0 || position > stops.size()) throw new BadRequestException("넣을 자리가 올바르지 않습니다.");
+            Target target = target(trip, latest, day, null, position);
+            TravelPoint before = position > 0 ? TravelPoint.of(stops.get(position - 1)) : null;
+            TravelPoint after = position < stops.size() ? TravelPoint.of(stops.get(position)) : null;
+            TravelPoint fallback = before != null || after != null ? null
+                    : DayTrips.startPoint(trip, day.getZone(), day.getDate(), hotelPoint(trip));
+            return toCandidatesResponse(target, search(target, meal, before, after, fallback, CANDIDATE_LIMIT, Set.of()));
+        });
+    }
+
+    /**
+     * 그날 점심·저녁·카페를 이 좌표 근처에서 (12-05, 채팅 "저녁은 나고야역 근처에서"). 일정 만들 때와 같은 규칙(예산·취향·알레르기),
+     * genres 가 있으면 그 장르만 더 넓게. 고른 곳은 장소 넣기·바꾸기(OUR_DATA)로 넣는다
+     */
+    public StopCandidatesResponseDto suggestionsNear(Long userId, Long tripId, int dayNumber, StopType type,
+                                                     double lat, double lng, Set<String> genres) {
+        Meal meal = switch (type) {
+            case LUNCH -> Meal.LUNCH;
+            case DINNER -> Meal.DINNER;
+            case CAFE -> Meal.CAFE;
+            default -> throw new BadRequestException("점심·저녁·카페 중에서 골라 주세요.");
+        };
+        return versions.read(() -> {
+            Trip trip = TripAccess.owned(tripRepository, userId, tripId);
+            Itinerary latest = versions.latest(tripId);
+            ItineraryDay day = ItineraryVersions.dayOf(latest, dayNumber);
+            Target target = target(trip, latest, day, null, day.getStops().size());
+            TravelPoint near = new TravelPoint("말한 곳 근처", lat, lng);
+            return toCandidatesResponse(target, search(target, meal, near, null, near, CANDIDATE_LIMIT,
+                    genres == null ? Set.of() : genres));
+        });
+    }
+
+    /** 후보 → 응답 (이동, 예산 초과 여부, 앞 끼니와 장르 겹침, 그날 정기 휴일) */
+    private StopCandidatesResponseDto toCandidatesResponse(Target target, Search search) {
+        Set<String> previousMeal = target.stop() != null ? previousMealGenres(target.latest(), target.stop())
+                : previousMealGenres(target.latest(), target.day(), target.index());
+        LocalDate visitDate = target.day().getDate();
+
+        // 앞 장소에서 각 후보까지의 이동 (이동 시간 표는 한 번만 만든다)
+        List<TravelPoint> points = new ArrayList<>();
+        points.add(search.previous());
+        search.found().forEach(c -> points.add(TravelPoint.of(c.restaurant())));
+        TravelMatrix matrix = travelTimeService.buildMatrix(points,
+                target.options().mode(), target.options().walkThresholdMinutes());
+
+        List<CandidateDto> candidates = new ArrayList<>();
+        for (int i = 0; i < search.found().size(); i++) {
+            RestaurantCandidate c = search.found().get(i);
+            Restaurant r = c.restaurant();
+            TravelLeg leg = matrix.get(0, i + 1);
+            candidates.add(new CandidateDto(r.getId(), r.getName(), r.genreOrBrand(), r.getRatingVal(), r.getReviewCnt(),
+                    budgetOf(r, search.meal()), r.getAddress(), r.getNearestStation(),
+                    GeoUtils.lat(r.getLocation()), GeoUtils.lng(r.getLocation()), c.distanceMeters(),
+                    new ItineraryResponseDto.TravelDto(leg.mode(), leg.minutes(), leg.distanceMeters(), leg.estimated()),
+                    overlaps(previousMeal, r.genreOrBrand()), c.budgetRelaxed(),
+                    r.getHoliday(), RegularHoliday.isClosedOn(r.getHoliday(), visitDate),
+                    r.getNameKo(), GenreLabels.of(r.genreOrBrand())));
+        }
+        return new StopCandidatesResponseDto(target.stop() == null ? null : target.stop().getId(),
+                target.stop() == null ? typeOf(search.meal()) : target.stop().getType(),
+                search.maxYen(), candidates);
+    }
+
+    // ===================== 교체 =====================
+
+    /** 식당 바꾸기 → 새 버전. 먼저 Google 에서 그 식당이 있는지 확인한다 (트랜잭션 밖) */
+    public ItineraryResponseDto replace(Long userId, Long tripId, Long stopId, Long restaurantId) {
+        return versions.locked(tripId, ItineraryVersions.BUSY_MESSAGE, () -> {
+            // 고른 식당이 아직 Google에서 확인 전이면 먼저 확인한다 (트랜잭션 밖, 1건). 폐업 의심이면 아래 doReplace에서 막힌다.
+            // Google이 실패하면 기록 없이 통과 (일정 생성과 같은 원칙)
+            restaurantMatchService.verify(Set.of(restaurantId));
+            return versions.write(() -> doReplace(userId, tripId, stopId, restaurantId));
+        });
+    }
+
+    /** 바꾸기: 후보로 나올 수 있는 식당만, 바뀐 날 시각만 다시 계산해서 저장. 바꾼 식당은 다시 추천하지 않는다 */
+    private ItineraryResponseDto doReplace(Long userId, Long tripId, Long stopId, Long restaurantId) {
+        Target target = load(userId, tripId, stopId);
+        ItineraryStop stop = target.stop();
+
+        if (Objects.equals(stop.getRestaurant().getId(), restaurantId)) {
+            throw new BadRequestException("이미 이 식당으로 정해져 있어요.");
+        }
+        // Google에서 찾지 못했거나 폐업으로 나온 식당은 후보였더라도(저장된 대안 포함) 넣지 않는다
+        Restaurant requested = restaurantRepository.findById(restaurantId).orElse(null);
+        if (requested != null && requested.isExcludedByGoogleMatch()) {
+            throw new BadRequestException(CLOSED_RESTAURANT_MESSAGE);
+        }
+        RestaurantCandidate chosen = findChosen(target, restaurantId);
+        Restaurant replacement = chosen.restaurant();
+
+        // 바뀐 식당 기준으로 모든 끼니의 "앞 끼니와 같은 음식" 표시를 다시 판단한다 (다음 끼니도 달라질 수 있다)
+        Map<Object, Boolean> repeated = DayCopies.genreRepeatedFlags(target.latest(), null, List.of(),
+                key -> key == stop ? replacement : ((ItineraryStop) key).getRestaurant());
+
+        Itinerary latest = target.latest();
+        Itinerary next = ItineraryVersions.next(target.trip(), latest, ItinerarySource.EDITED,
+                replaceNote(target.day(), stop, replacement));
+        TravelPoint hotel = hotelPoint(target.trip());
+        for (ItineraryDay day : latest.getDays()) {
+            boolean edited = day.getDayNumber() == target.day().getDayNumber();
+            next.addDay(edited
+                    ? retimedDay(day, stop, chosen, repeated, DayTrips.startPoint(target.trip(), day.getZone(), day.getDate(), hotel), target.options())
+                    : DayCopies.copyDay(day, repeated));
+        }
+
+        versions.save(next);
+        target.trip().allowRestaurant(replacement.getId());   // 예전에 뺐던 곳을 다시 고르면(대안 목록 등) 빼기 해제
+        target.trip().excludeRestaurant(stop.getRestaurant().getId());   // 바꾼 식당은 이 여행에서 다시 추천하지 않는다
+        target.trip().markEdited();
+
+        log.info("[Itinerary] 식당 교체 tripId={} version={} DAY{} {} → {}", tripId, next.getVersionNo(),
+                target.day().getDayNumber(), stop.getRestaurant().getName(), replacement.getName());
+        return versions.toResponse(next);
+    }
+
+    /** 고른 식당이 이 자리의 후보인지 확인한다. 일정을 만들 때 저장해둔 대안은 후보로 인정한다 */
+    private RestaurantCandidate findChosen(Target target, Long restaurantId) {
+        Search search = search(target, VERIFY_LIMIT);
+        RestaurantCandidate found = search.found().stream()
+                .filter(c -> Objects.equals(c.restaurant().getId(), restaurantId))
+                .findFirst().orElse(null);
+        if (found != null) {
+            return found;
+        }
+        // 원하는 장르로 넓혀 찾은 후보(채팅 수정)도 같은 규칙으로 다시 찾아서 인정한다
+        Restaurant requested = restaurantRepository.findById(restaurantId).orElse(null);
+        if (requested != null) {
+            RestaurantCandidate wanted = searchOne(target, RestaurantFinder.genresOf(requested.genreOrBrand()), restaurantId);
+            if (wanted != null) {
+                return wanted;
+            }
+        }
+        if (target.stop().getAlternativeRestaurantIds().contains(restaurantId)) {
+            Restaurant saved = restaurantRepository.findById(restaurantId).orElse(null);
+            if (saved != null) {
+                return new RestaurantCandidate(saved, 0, 0, false);
+            }
+        }
+        throw new BadRequestException("이 자리에 넣을 수 없는 식당이에요. 후보 목록에서 골라주세요.");
+    }
+
+    /** 변경 이력에 보여줄 한 줄: "DAY2 점심: ザ・カリ → つじ田" */
+    private static String replaceNote(ItineraryDay day, ItineraryStop stop, Restaurant replacement) {
+        String meal = switch (stop.getType()) {
+            case LUNCH -> "점심";
+            case CAFE -> "카페";
+            default -> "저녁";
+        };
+        return "DAY" + day.getDayNumber() + " " + meal + ": " + stop.getRestaurant().getName()
+                + " → " + replacement.getName();
+    }
+
+    // ===================== 여행 조건 변경 =====================
+
+    /**
+     * 숙소·이동수단·이동 제약처럼 장소는 그대로 두고 이동 시간만 달라지는 조건이 바뀌었을 때,
+     * 최신 일정의 모든 날 시각을 다시 계산해서 새 버전(EDITED)으로 저장한다.
+     * AI를 부르지 않으므로 하루 생성 횟수에 들어가지 않고, 사용자가 바꾼 식당·관광지도 그대로 남는다.
+     * 숙소 좌표는 호출하는 쪽이 비워두면 여기서 다시 찾는다.
+     *
+     * @return 새 버전 일정. 아직 만든 일정이 없으면 빈 값
+     */
+    public Optional<ItineraryResponseDto> retimeForConditions(Long userId, Long tripId, String changeNote) {
+        return retimeForConditions(userId, tripId, changeNote, false);
+    }
+
+    /** @param keepAwaiting 조건을 바꾸기 전 여행이 확인 대기(완성 전)였으면 true → 다시 확인 대기로 둔다 */
+    public Optional<ItineraryResponseDto> retimeForConditions(Long userId, Long tripId, String changeNote,
+                                                              boolean keepAwaiting) {
+        return versions.locked(tripId, () -> doRetimeForConditions(userId, tripId, changeNote, keepAwaiting));
+    }
+
+    /** 조건 변경 뒤 시각만 다시 계산: 장소는 그대로 두고 새 시간대·이동 방식으로 모든 날을 다시 계산한다 */
+    private Optional<ItineraryResponseDto> doRetimeForConditions(Long userId, Long tripId, String changeNote,
+                                                                  boolean keepAwaiting) {
+        Trip trip = TripAccess.owned(tripRepository, userId, tripId);
+        Itinerary latest = itineraryRepository.findFirstByTripIdOrderByVersionNoDesc(tripId).orElse(null);
+        if (latest == null) {
+            return Optional.empty();
+        }
+
+        TripPreference preference = preferenceRepository.findByTripId(tripId).orElse(null);
+        TravelOptions options = TravelOptions.of(trip, ItineraryPlanner.constraintsOf(preference), travelProperties);
+        TravelPoint hotel = hotelPoint(trip);
+
+        Itinerary next = ItineraryVersions.next(trip, latest, ItinerarySource.EDITED, changeNote);
+        for (ItineraryDay day : latest.getDays()) {
+            next.addDay(retimedDay(day, null, null, Map.of(), DayTrips.startPoint(trip, day.getZone(), day.getDate(), hotel), options));
+        }
+
+        versions.save(next);
+        // 조건 저장 때 READY_TO_GENERATE로 바꿔 두었다. 원래 확인 대기(완성 전)였으면 다시 확인 대기로
+        trip.setStatus(keepAwaiting ? TripStatus.AWAITING_CONFIRMATION : TripStatus.EDITING);
+
+        log.info("[Itinerary] 여행 조건 변경으로 시각 재계산 tripId={} 새 버전 {} ({})",
+                tripId, next.getVersionNo(), changeNote);
+        return Optional.of(versions.toResponse(next));
+    }
+
+    // ===================== 새 버전 만들기 =====================
+
+    /**
+     * 순서는 그대로 두고 시각만 다시 계산한 하루.
+     * - 식당 교체: target 자리에 chosen 식당을 넣고, 설명은 식당 이름이 달라져서 비운다
+     * - 여행 조건 변경(target·chosen이 null): 장소는 그대로라 설명도 그대로 둔다 (설명에는 숫자 시각이 없다)
+     */
+    private ItineraryDay retimedDay(ItineraryDay day, ItineraryStop target, RestaurantCandidate chosen,
+                                    Map<Object, Boolean> repeated, TravelPoint hotel, TravelOptions options) {
+        Restaurant replacement = chosen == null ? null : chosen.restaurant();
+        List<ItineraryStop> stops = day.getStops();
+
+        List<RetimeItem> items = new ArrayList<>();
+        for (ItineraryStop s : stops) {
+            items.add(new RetimeItem(s.getType(), s == target ? TravelPoint.of(replacement) : TravelPoint.of(s), s.getStayMinutes()));
+        }
+        Retimed retimed = dayScheduler.retime(items, day.getWindowStart(), day.getWindowEnd(), hotel, options);
+
+        // 시간 안내는 새로 계산한 것으로 바꾼다. 휴일 안내는 식당이 바뀔 때만 다시 판단한다 (날짜는 그대로)
+        List<String> warnings = day.getWarnings().stream()
+                .filter(w -> !DayCopies.isTimeWarning(w) && (replacement == null || !isHolidayWarning(w)))
+                .collect(Collectors.toCollection(ArrayList::new));
+        warnings.addAll(retimed.warnings());
+        // 사용자가 정기 휴일인 식당을 골랐으면 막지는 않고 알려준다 (임시 휴무와 공휴일은 알 수 없다)
+        if (replacement != null && RegularHoliday.isClosedOn(replacement.getHoliday(), day.getDate())) {
+            warnings.add(replacement.getName() + "은(는) 이 날이 정기 휴일이에요. 영업하는지 확인해주세요.");
+        }
+
+        ItineraryDay copy = DayCopies.emptyCopy(day, replacement == null ? day.getDescription() : null,
+                new ArrayList<>(day.getDropped()), warnings);
+
+        for (int i = 0; i < stops.size(); i++) {
+            ItineraryStop s = stops.get(i);
+            var stop = DayCopies.timed(DayCopies.sameAs(s), retimed.stops().get(i))
+                    .genreRepeated(repeated.getOrDefault(s, s.isGenreRepeated()));
+            if (s == target) {
+                stop.restaurant(replacement)
+                        .budgetRelaxed(chosen.budgetRelaxed())
+                        .alternativeRestaurantIds(alternativesAfterReplace(s, replacement));
+            }
+            copy.addStop(stop.build());
+        }
+        return copy;
+    }
+
+    /** 방금 바꾼 식당으로 되돌릴 수 있게 이전 식당을 맨 앞 대안으로 두고, 새로 고른 식당은 대안에서 뺀다 */
+    private static List<Long> alternativesAfterReplace(ItineraryStop stop, Restaurant replacement) {
+        List<Long> alternatives = new ArrayList<>();
+        alternatives.add(stop.getRestaurant().getId());
+        stop.getAlternativeRestaurantIds().stream()
+                .filter(id -> !Objects.equals(id, replacement.getId()))
+                .forEach(alternatives::add);
+        return alternatives.stream().limit(MAX_ALTERNATIVES).toList();
+    }
+
+    /** 정기 휴일 안내 문장인지 */
+    private static boolean isHolidayWarning(String warning) {
+        return warning.contains("정기 휴일");
+    }
+
+    // ===================== 후보 검색 =====================
+
+    /** 보통 후보 찾기 */
+    private Search search(Target target, int limit) {
+        return search(target, limit, Set.of());
+    }
+
+    /** 고른 식당 하나가 원하는 장르 넓게 찾기의 후보가 되는지 (없으면 null) */
+    private RestaurantCandidate searchOne(Target target, Set<String> wantedGenres, Long restaurantId) {
+        Meal meal = mealOf(target.stop());
+        if (meal == Meal.CAFE) return null;
+        TravelPoint anchor = anchorOf(target);
+        return restaurantFinder.findWantedOne(anchor.lat(), anchor.lng(), meal, target.budget().of(meal),
+                target.filter(), excludedIds(target), wantedGenres, restaurantId).orElse(null);
+    }
+
+    /** 끼니를 찾는 기준점: 일정을 만들 때처럼 앞뒤 장소의 중간. 앞뒤가 없으면 있는 쪽, 둘 다 없으면 지금 식당 */
+    private TravelPoint anchorOf(Target target) {
+        List<ItineraryStop> stops = target.day().getStops();
+        TravelPoint before = target.index() > 0 ? TravelPoint.of(stops.get(target.index() - 1)) : null;
+        TravelPoint after = target.index() + 1 < stops.size() ? TravelPoint.of(stops.get(target.index() + 1)) : null;
+        if (before != null && after != null) {
+            return TravelPoint.midpoint("끼니 기준(중간)", before, after);
+        }
+        if (before != null) return before;
+        if (after != null) return after;
+        return TravelPoint.of(target.stop());
+    }
+
+    /** 끼니 후보 찾기: 앞뒤 장소 사이(가운데) 근처에서 예산·음식 조건으로, 원하는 장르가 있으면 그 장르를 넓게 */
+    private Search search(Target target, int limit, Set<String> wantedGenres) {
+        List<ItineraryStop> stops = target.day().getStops();
+        TravelPoint before = target.index() > 0 ? TravelPoint.of(stops.get(target.index() - 1)) : null;
+        TravelPoint after = target.index() + 1 < stops.size() ? TravelPoint.of(stops.get(target.index() + 1)) : null;
+        return search(target, mealOf(target.stop()), before, after, TravelPoint.of(target.stop()), limit, wantedGenres);
+    }
+
+    private Search search(Target target, Meal meal, TravelPoint before, TravelPoint after, TravelPoint fallback,
+                          int limit, Set<String> wantedGenres) {
+        int maxYen = meal == Meal.CAFE ? cafeProperties.getMaxYen() : target.budget().of(meal);
+
+        // 일정을 만들 때처럼 앞뒤 장소의 중간에서 찾는다. 앞뒤가 없으면 있는 쪽, 둘 다 없으면 지금 식당 근처
+        TravelPoint anchor;
+        if (before != null && after != null) {
+            anchor = TravelPoint.midpoint("끼니 기준(중간)", before, after);
+        } else if (before != null) {
+            anchor = before;
+        } else if (after != null) {
+            anchor = after;
+        } else {
+            anchor = fallback;
+        }
+        TravelPoint previous = before != null ? before
+                : DayTrips.startPoint(target.trip(), target.day().getZone(), target.day().getDate(), hotelPoint(target.trip()));
+
+        List<RestaurantCandidate> found = meal == Meal.CAFE
+                ? restaurantFinder.findCafe(anchor.lat(), anchor.lng(), target.filter(), excludedIds(target),
+                        target.day().getDate(), cafeProperties.getSearchRadii(), maxYen,
+                        cafeProperties.getDistancePenalty(), limit, restaurantFinder.listMinCandidates())
+                : wantedGenres == null || wantedGenres.isEmpty()
+                // 사용자가 고르는 목록이라 더 넓게 (12-02). 고른 식당 확인(findChosen)도 같은 search 라 목록에 보인 곳은 통과한다
+                ? restaurantFinder.find(anchor.lat(), anchor.lng(), meal, maxYen,
+                        target.filter(), excludedIds(target), limit, null, restaurantFinder.listMinCandidates())
+                : restaurantFinder.findWanted(anchor.lat(), anchor.lng(), meal, maxYen,
+                        target.filter(), excludedIds(target), limit, wantedGenres);
+        return new Search(meal, maxYen, previous, found);
+    }
+
+    /** 후보에서 뺄 식당: 일정에 이미 있는 곳 + 사용자가 이 여행에서 바꾼 곳 */
+    private static Set<Long> excludedIds(Target target) {
+        Set<Long> ids = new java.util.HashSet<>(usedRestaurantIds(target.latest()));
+        ids.addAll(target.trip().excludedRestaurants());
+        return ids;
+    }
+
+    /** 일정에 이미 쓴 식당 id */
+    private static Set<Long> usedRestaurantIds(Itinerary itinerary) {
+        return itinerary.getDays().stream()
+                .flatMap(day -> day.getStops().stream())
+                .filter(s -> s.getRestaurant() != null)
+                .map(s -> s.getRestaurant().getId())
+                .collect(Collectors.toSet());
+    }
+
+    /** 이 끼니 바로 앞 끼니의 대표 장르 (날짜를 넘어서 이어진다) */
+    private static Set<String> previousMealGenres(Itinerary itinerary, ItineraryStop target) {
+        Set<String> last = Set.of();
+        for (ItineraryDay day : itinerary.getDays()) {
+            for (ItineraryStop s : day.getStops()) {
+                if (s == target) {
+                    return last;
+                }
+                if (s.getRestaurant() != null) {
+                    last = RestaurantFinder.mainGenres(s.getRestaurant().genreOrBrand());
+                }
+            }
+        }
+        return last;
+    }
+
+    /** position 자리 바로 앞까지 마지막 끼니의 대표 장르 */
+    private static Set<String> previousMealGenres(Itinerary itinerary, ItineraryDay target, int position) {
+        Set<String> last = Set.of();
+        for (ItineraryDay day : itinerary.getDays()) {
+            for (int i = 0; i < day.getStops().size(); i++) {
+                if (day == target && i >= position) return last;
+                ItineraryStop s = day.getStops().get(i);
+                if (s.getRestaurant() != null) last = RestaurantFinder.mainGenres(s.getRestaurant().genreOrBrand());
+            }
+            if (day == target) return last;
+        }
+        return last;
+    }
+
+    private static StopType typeOf(Meal meal) {
+        return switch (meal) {
+            case LUNCH -> StopType.LUNCH;
+            case DINNER -> StopType.DINNER;
+            case CAFE -> StopType.CAFE;
+        };
+    }
+
+    /** 앞 끼니의 대표 장르와 겹치는지 */
+    private static boolean overlaps(Set<String> previousMain, String genreCsv) {
+        return !Collections.disjoint(RestaurantFinder.mainGenres(genreCsv), previousMain);
+    }
+
+    // ===================== 불러오기·검사 =====================
+
+    /** 최신 버전의 식당·카페 항목을 찾아 바꾸기에 필요한 것을 모은다 (관광지 항목이면 400) */
+    /** 링크로 넣은 장소는 후보 교체 대신 장소 바꾸기로 (11-29) */
+    static final String GOOGLE_PLACE_MESSAGE = "구글 지도 링크로 넣은 장소예요. 검색이나 링크로 다른 장소를 골라 바꿔 주세요.";
+
+    private Target load(Long userId, Long tripId, Long stopId) {
+        Trip trip = TripAccess.owned(tripRepository, userId, tripId);
+        ItineraryVersions.LatestStop found = versions.latestStop(tripId, stopId);
+        Itinerary latest = found.latest();
+        ItineraryDay day = found.day();
+        ItineraryStop stop = found.stop();
+        if (stop.isGooglePlace()) {
+            throw new BadRequestException(GOOGLE_PLACE_MESSAGE);
+        }
+        if (stop.getType() == StopType.ATTRACTION) {
+            throw new BadRequestException("식당(점심·저녁)·카페 항목만 바꿀 수 있어요.");
+        }
+
+        return target(trip, latest, day, stop, day.getStops().indexOf(stop));
+    }
+
+    private Target target(Trip trip, Itinerary latest, ItineraryDay day, ItineraryStop stop, int index) {
+        TripPreference preference = preferenceRepository.findByTripId(trip.getId()).orElse(null);
+        var constraints = ItineraryPlanner.constraintsOf(preference);
+        TravelOptions options = TravelOptions.of(trip, constraints, travelProperties);
+        double foodRatio = preference == null ? DEFAULT_FOOD_RATIO : preference.getFoodBudgetRatio();
+        // 교체 후보의 예산은 그 일정을 만들 때 쓴 환율로 (환율이 날마다 바뀌어도 같은 일정 안에서는 같게)
+        MealBudget budget = mealBudgetCalculator.calculate(trip.getBudget(), trip.getTravelers(),
+                ItineraryPlanner.daysOf(trip), foodRatio, latest.getKrwPerYen());
+        FoodFilter filter = foodFilterResolver.resolveFor(constraints, trip);
+
+        return new Target(trip, latest, day, stop, index, options, filter, budget);
+    }
+
+    // ===================== 좌표·표시 =====================
+
+    /** 숙소 위치 (없으면 Google 로 찾아 저장) */
+    private TravelPoint hotelPoint(Trip trip) {
+        Point hotel = accommodationLocator.locate(trip);
+        return TravelPoint.of(trip.getAccommodationName(), hotel);
+    }
+
+    // 점심·카페면 점심(낮) 예산, 저녁이면 저녁 예산
+    private static String budgetOf(Restaurant r, Meal meal) {
+        return meal == Meal.DINNER ? r.getBudgetDinner() : r.getBudgetLunch();
+    }
+
+    /** 항목 종류 → 끼니 */
+    private static Meal mealOf(ItineraryStop stop) {
+        return switch (stop.getType()) {
+            case LUNCH -> Meal.LUNCH;
+            case CAFE -> Meal.CAFE;
+            default -> Meal.DINNER;
+        };
+    }
+
+    // ===================== 내부 자료 =====================
+
+    /** 바꿀 항목과 그 주변 (여행, 최신 일정, 그날, 항목, 그날 안에서의 위치, 이 여행의 이동·예산·취향) */
+    private record Target(Trip trip, Itinerary latest, ItineraryDay day, ItineraryStop stop, int index,
+                          TravelOptions options, FoodFilter filter, MealBudget budget) {
+    }
+
+    private record Search(Meal meal, int maxYen, TravelPoint previous, List<RestaurantCandidate> found) {
+    }
+}

@@ -1,0 +1,15 @@
+digraph F {
+  graph [rankdir=TB, fontname="Noto Sans CJK KR", fontsize=20, nodesep=0.3, ranksep=0.5, pad=0.3, label="일정이 만들어지는 순서 — 계산은 서버, AI는 말과 글만", labelloc=t, bgcolor=white];
+  node [fontname="Noto Sans CJK KR", fontsize=12, shape=box, style="rounded,filled", color="#9aa6b8", fillcolor=white, margin="0.16,0.1"];
+  edge [color="#7a869a"];
+  in [label="① 여행 조건\n날짜 · 인원 · 예산 · 속도\n관심사 · 숙소 · 공항", fillcolor="#eef2f8"];
+  chat [label="② 취향 대화 (AI)\n음식 · 분위기 · 이동 제약\n→ 조건 JSON", fillcolor="#fff4e5", color="#e0a74f"];
+  subgraph cluster_s { label="③ 서버 계산 (AI 없음)"; style="rounded,filled"; fillcolor="#e8f1ea"; color="#9cc5a8"; fontsize=13;
+    z [label="지역 배정\n하루 = 동네 하나"]; c [label="관광지 후보·점수\n인기 · 관심사 · 꼭 가는 곳"]; o [label="방문 순서\n영업시간 · 이동 시간"]; m [label="점심 · 저녁 · 카페\n예산 · 휴무일 · 거리"]; t [label="시각 계산\n교통 · 운임"];
+    z -> c -> o -> m -> t; {rank=same; z; c; o; m; t;}
+  }
+  nar [label="④ 하루 설명 (AI)\n정해진 일정에 글만", fillcolor="#fff4e5", color="#e0a74f"];
+  save [label="⑤ 저장 (버전 1)\n수정할 때마다 새 버전\n되돌리기 가능", fillcolor="#eef0fb", color="#8d96c9"];
+  edit [label="⑥ 채팅 수정 (AI 해석)\n\"3일차 점심 스시로\"\n→ 명령 → 서버 검증", fillcolor="#fff4e5", color="#e0a74f"];
+  {rank=same; in; chat;} in -> chat; chat -> z; {rank=same; nar; save; edit;} t -> nar -> save; save -> edit; edit -> save [constraint=false];
+}

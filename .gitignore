@@ -1,0 +1,95 @@
+HELP.md
+.gradle
+build/
+!gradle/wrapper/gradle-wrapper.jar
+!**/src/main/**/build/
+!**/src/test/**/build/
+
+### STS ###
+.apt_generated
+.classpath
+.factorypath
+.project
+.settings
+.springBeans
+.sts4-cache
+bin/
+!**/src/main/**/bin/
+!**/src/test/**/bin/
+
+### IntelliJ IDEA ###
+.idea
+*.iws
+*.iml
+*.ipr
+out/
+!**/src/main/**/out/
+!**/src/test/**/out/
+
+### NetBeans ###
+/nbproject/private/
+/nbbuild/
+/dist/
+/nbdist/
+/.nb-gradle/
+
+### VS Code ###
+.vscode/
+
+
+# ===== 민감 정보 =====
+application-secret.yaml
+application-local.yaml
+.env
+.env.*
+!.env.example
+# ===== IntelliJ =====
+.idea/
+*.iml
+out/
+
+# ===== Gradle =====
+.gradle/
+build/
+
+# ===== OS 관련 =====
+.DS_Store
+Thumbs.db
+
+# ===== 데이터 파일 (Git에 올리면 안 됨: 용량 + 약관상 비공개) =====
+# 원본: 식당 원본 데이터
+data/raw/*.csv
+data/tabelog_raw/
+# 가공 결과: 좌표 캐시(Google·국토지리원), 관광지 CSV, OSM 수집, 정리 결과
+data/processed/*.csv
+data/processed/*.json
+data/processed/*.txt
+data/processed/*.tsv
+# OSM 철도·노선·편의 시설 수집 (osm_rail_collect.py, ODbL 원본)
+data/osm_rail/
+# 추가 데이터 (extra_collect.py: 소도시 버스·편의 시설·공휴일·위키 사진·국토수치정보)
+data/extra/
+# data/scripts/ (스크립트·지역 목록·브랜드 사전·민감 장소 목록)는 커밋한다
+
+### Python ###
+__pycache__/
+*.pyc
+
+### 포스터 그림 (10-12)
+storage/
+
+### DB 백업 (11-16, build/ 밖에 둬서 gradlew clean 에 지워지지 않게. 데이터·Google 평점이 들어 있어 올리지 않는다)
+db-backup/
+
+# 서버 로그 (logback-spring.xml, 11-29)
+logs/
+
+src/main/resources/static/
+# 포트폴리오 저장소에 넣지 않는 파일
+data/scripts/tabelog_*
+data/scripts/actor_probe.py
+data/scripts/add_manual_restaurants.py
+data/scripts/restaurants_manual.tsv
+data/scripts/*_audit.py
+data/scripts/match_sample_test.py
+docs/*.docx
