@@ -2,6 +2,8 @@
 
 > 여행 조건과 취향을 대화로 알려 주면, 서버가 실제로 다닐 수 있는 일정을 계산하고 AI가 설명을 붙여 주는 일본 여행 일정 서비스의 백엔드입니다.
 
+**포트폴리오 PDF:** [TabiMate 포트폴리오 보기](https://drive.google.com/file/d/1ICQvd5RABT2MeNAZZIbuUAfALq5QmhuA/view?usp=sharing) (백엔드·프론트 전체, 16장)
+
 <!-- 시연 화면: docs/images/ 에 캡처를 넣고 여기에 2~3장 -->
 
 - 기간: 2026.9.15 ～ 12.5 (학기 프로젝트), 이후 개인적으로 계속 개선 중
