@@ -134,4 +134,4 @@ gradlew test
 
 ## 개발 기록
 
-개발 과정은 블로그에 정리했습니다: [TabiMate 개발기](https://jhuhub.tistory.com)
+개발 과정은 블로그에 정리했습니다: [TabiMate 개발기](https://jhuhub.tistory.com/category/%EA%B0%9C%EB%B0%9C%ED%94%84%EB%A1%9C%EC%A0%9D%ED%8A%B8/TabiMate%20%EA%B0%9C%EB%B0%9C%EA%B8%B0)
